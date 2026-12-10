@@ -1003,7 +1003,7 @@
  </div>
 
   <!-- Pannello sincronizzazione Dropbox (push/pull del libro, come app.py) -->
-  <div id="dbxPanel" aria-hidden="true" style="display:none;position:fixed;top:56px;right:12px;z-index:1090;width:380px;max-width:94vw;background:#262626;border:1px solid #666;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.55);overflow:hidden;font-size:13px;color:#dcdcdc;flex-direction:column">
+  <div id="dbxPanel" aria-hidden="true" style="display:none;position:fixed;top:15%;left:50%;right:auto;transform:translate(-50%,-50%);z-index:1090;width:380px;max-width:94vw;background:#262626;border:1px solid #666;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.55);overflow:hidden;font-size:13px;color:#dcdcdc;flex-direction:column">
     <div id="dbxHead" title="Trascina per spostare" style="padding:8px 12px;background:#2f2f2f;border-bottom:1px solid #555;display:flex;justify-content:space-between;align-items:center">
       <span style="font-weight:bold">☁ Dropbox</span>
       <button id="dbxCloseBtn" title="Chiudi" style="background:none;border:none;color:#bbb;font-size:16px;cursor:pointer;line-height:1">✕</button>
@@ -1425,9 +1425,28 @@
       setStatus("Libreria");
     }
 
+    // Libro da aprire subito all'avvio (desktop Nim: parametro ?book=<url>
+    // aggiunto da epub_app.nim quando l'exe riceve un file .epub come
+    // argomento, es. associazione file Windows). Letto e consumato una sola
+    // volta: la query viene rimossa dall'URL via replaceState, cosi' il
+    // pulsante Home puo' tornare alla libreria senza riaprire il libro
+    // iniziale a ogni loadBookList(). Senza parametro (Flask o avvio normale)
+    // ritorna "" e il comportamento resta invariato.
+    function takeInitialBookParam() {
+      var v = "";
+      try {
+        v = new URLSearchParams(window.location.search).get("book") || "";
+      } catch (e) { v = ""; }
+      if (v) {
+        try { history.replaceState(null, "", window.location.pathname); } catch (e) {}
+      }
+      return v;
+    }
+
     function loadBookList() {
       apiListBooks()
         .then(function (books) {
+          var initialBook = takeInitialBookParam(); // consumato subito (vedi sopra)
           bookListEl.innerHTML = "";
           if (!books || !books.length) {
             var empty = document.createElement("div");
@@ -1464,6 +1483,20 @@
           });
           // evidenzia il libro attualmente aperto
           highlightCurrentBook();
+          // Apertura diretta (?book= da parametro .epub all'exe): salta la
+          // home e apre subito il libro indicato, senza flash della libreria.
+          // La sidebar resta popolata, quindi si puo' tornare alla home col
+          // pulsante Home e scegliere un altro libro come sempre.
+          var initial = null;
+          if (initialBook) {
+            for (var i = 0; i < books.length; i++) {
+              if (books[i].url === initialBook || books[i].name === initialBook) {
+                initial = books[i];
+                break;
+              }
+            }
+          }
+          if (initial) { openBook(initial.url); return; }
           // pagina iniziale con l'elenco dei libri (niente apertura automatica)
           showHome(books);
         })
@@ -5797,14 +5830,27 @@
         var startX = e.clientX, startY = e.clientY;
         var origRect = el.getBoundingClientRect();
         var origLeft = origRect.left, origTop = origRect.top;
+        var wasCentered = el.style.transform !== "none";
         function onMove(ev) {
           // mantiene il popover sempre almeno in parte visibile
           var nx = origLeft + ev.clientX - startX;
           var ny = origTop + ev.clientY - startY;
+          // getBoundingClientRect() include il transform di centraggio:
+          // compensiamo il suo contributo quando lo rimuoviamo.
+          if (wasCentered) {
+            nx += el.offsetWidth / 2;
+            ny += el.offsetHeight / 2;
+          }
+          wasCentered = false;
           nx = Math.max(-el.offsetWidth + 120, Math.min(nx, window.innerWidth - 120));
           ny = Math.max(0, Math.min(ny, window.innerHeight - 60));
+          // Dopo il primo movimento il pannello usa coordinate esplicite;
+          // elimina il centraggio iniziale per evitare che il transform
+          // sposti ulteriormente la posizione calcolata dal trascinamento.
           el.style.left = nx + "px";
           el.style.top = ny + "px";
+          el.style.right = "auto";
+          el.style.transform = "none";
         }
         function onUp() {
           h.removeEventListener("pointermove", onMove);

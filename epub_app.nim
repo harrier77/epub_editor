@@ -22,11 +22,19 @@
 ##   - Il salvataggio (saveChapter) scrive direttamente nel file della
 ##     cartella (match case-insensitive, scrittura atomica .tmp + move).
 ##   - Il pulsante "⟳ Ricarica" del frontend rilegge il capitolo dal disco.
+##
+## Apertura diretta da riga di comando:
+##   epub_app.exe percorso\libro.epub
+##   Se un argomento .epub esiste su disco, il frontend lo apre subito
+##   (parametro ?book=<url> nell'URL di index.html) senza mostrare la home.
+##   Un epub fuori da epubs/ viene trattato come epub esterno (staging
+##   __extN__.epub + write-through sul salvataggio, come gli epub_files
+##   di config.ini). Utile per l'associazione file .epub -> epub_app.exe "%1".
 
 import
   miowv,
   winim,
-  std/[json, os, osproc, strutils, times, xmlparser, xmltree, algorithm, tables, sequtils],
+  std/[json, os, osproc, strutils, times, xmlparser, xmltree, algorithm, tables, sequtils, uri],
   zippy/ziparchives,
   sync
 
@@ -256,6 +264,7 @@ var
   gBooksDir: string    # cartella con i file .epub (mappata su https://books/)
   gFolderDir: string   # cartella esterna con l'epub non impacchettato (https://ext/)
   gExtEpubs: seq[string] = @[] # epub esterni da config.ini (epub_files), come EPUB_FILES in app.py
+  gInitialBookUrl: string = "" # libro da aprire subito se l'exe ha ricevuto un .epub da riga di comando ("" = home)
 
 proc stagedExtName(idx: int): string =
   ## Nome dello staging in epubs/ per l'epub esterno N (visto dal frontend
@@ -290,14 +299,18 @@ proc validBookKey(book: string): bool =
     return true
   return false
 
-proc stageExtEpubs() =
+proc stageExtEpubs(forceIdx = -1) =
   ## Copia ogni epub esterno in epubs/__extN__.epub cosi' il virtual host
   ## https://books/ puo' servirlo (WebView2 mappa cartelle, non singoli file).
+  ## forceIdx: indice ricopiato sempre (libro passato da riga di comando,
+  ## per non servire uno staging stantio se il file e' cambiato a parita'
+  ## di dimensione dall'avvio precedente).
   for idx, epubPath in gExtEpubs:
     if not fileExists(epubPath): continue
     let dest = gBooksDir / stagedExtName(idx)
     try:
-      if not fileExists(dest) or getFileSize(dest) != getFileSize(epubPath):
+      if idx == forceIdx or not fileExists(dest) or
+         getFileSize(dest) != getFileSize(epubPath):
         copyFile(epubPath, dest)
     except CatchableError as e:
       echo "[epub] AVVISO: staging epub esterno fallito: ", epubPath, ": ", e.msg
@@ -309,6 +322,53 @@ proc writeThroughExt(idx: int) =
     copyFile(gBooksDir / stagedExtName(idx), gExtEpubs[idx])
   except CatchableError as e:
     echo "[epub] AVVISO: write-through epub esterno fallito: ", e.msg
+
+proc samePath(a, b: string): bool =
+  ## Confronto path Windows case-insensitive su forma assoluta/espansa.
+  result = cmpIgnoreCase(expandFilename(a), expandFilename(b)) == 0
+
+proc initialEpubFromCommandLine(): string =
+  ## Primo argomento .epub esistente (associazione file / riga di comando),
+  ## come path assoluto; "" se assente o non trovato su disco (si riparte
+  ## dalla home, come senza parametro).
+  result = ""
+  # Gli argomenti sono paramStr(1) .. paramStr(paramCount()) INCLUSI: con
+  # un solo parametro (doppio click Windows: "%1") paramCount() = 1, quindi
+  # serve "..< paramCount() + 1" (il vecchio "1 ..< paramCount()" non
+  # leggeva mai l'unico argomento e si finiva sempre nella home).
+  for i in 1 ..< paramCount() + 1:
+    let arg = paramStr(i)
+    if arg.len > 0 and arg.toLowerAscii().endsWith(".epub"):
+      let full = expandFilename(arg)
+      if fileExists(full):
+        return full
+      echo "[epub] AVVISO: parametro .epub non trovato, ignorato: ", arg
+
+proc resolveInitialBook(cliEpub: string): tuple[url: string, forceIdx: int] =
+  ## URL del libro da aprire subito ("" = nessuno / home) dall'epub passato
+  ## come parametro. Deve girare PRIMA di stageExtEpubs():
+  ## - dentro epubs/: https://books/<basename> (bookKey = basename);
+  ## - altrove: trattato come epub esterno "extepub:N" (aggiunto a
+  ##   gExtEpubs se non gia' presente da config.ini): staging __extN__.epub
+  ##   servito da https://books/, salvataggio con write-through
+  ##   sull'originale, note accanto all'originale, come gli altri esterni.
+  ## forceIdx e' l'indice esterno da ricopiare sempre in stageExtEpubs
+  ## (-1 se interno o assente).
+  result = (url: "", forceIdx: -1)
+  if cliEpub.len == 0: return
+  if samePath(parentDir(cliEpub), gBooksDir):
+    result.url = "https://" & BOOKS_HOST & "/" & extractFilename(cliEpub)
+    return
+  var idx = -1
+  for i, p in gExtEpubs:
+    if samePath(p, cliEpub):
+      idx = i
+      break
+  if idx < 0:
+    idx = gExtEpubs.len
+    gExtEpubs.add(cliEpub)
+  result = (url: "https://" & BOOKS_HOST & "/" & stagedExtName(idx),
+            forceIdx: idx)
 
 proc listEpubBooks*(dir, folderDir: string): seq[JsonNode] =
   result = @[]
@@ -1054,7 +1114,15 @@ when isMainModule:
       createDir(gBooksDir)
     except CatchableError:
       discard
-  stageExtEpubs()
+  # Apertura diretta da parametro .epub (associazione file): risolta prima
+  # dello staging, cosi' un epub esterno da riga di comando entra in
+  # gExtEpubs e viene copiato in staging come gli epub da config.ini.
+  let cliEpub = initialEpubFromCommandLine()
+  let initialBook = resolveInitialBook(cliEpub)
+  gInitialBookUrl = initialBook.url
+  if cliEpub.len > 0:
+    echo "[epub] Libro iniziale da parametro: ", cliEpub, "  ->  ", gInitialBookUrl
+  stageExtEpubs(initialBook.forceIdx)
   if gExtEpubs.len > 0:
     echo "[epub] Epub esterni (", gExtEpubs.len, "):"
     for p in gExtEpubs:
@@ -1098,8 +1166,13 @@ when isMainModule:
     if hr2 != S_OK:
       echo "[epub] AVVISO: registro virtual host ", FOLDER_HOST, " fallito (", $hr2, ")"
 
-  # Carica il frontend dalla cartella html_code via virtual host
-  w.navigate("https://" & VHOST & "/index.html")
+  # Carica il frontend dalla cartella html_code via virtual host. Con un
+  # .epub da riga di comando, ?book=<url> dice al frontend di aprirlo subito
+  # senza mostrare la home (il parametro viene consumato al primo
+  # loadBookList, cosi' il pulsante Home resta libero di tornare in libreria).
+  let startUrl = "https://" & VHOST & "/index.html" &
+    (if gInitialBookUrl.len > 0: "?book=" & encodeUrl(gInitialBookUrl, false) else: "")
+  w.navigate(startUrl)
 
   echo "[epub] Avviato. Premi chiudi la finestra per uscire."
   w.run()
