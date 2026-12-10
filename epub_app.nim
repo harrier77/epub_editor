@@ -87,9 +87,19 @@ proc loadUserConfig(): tuple[bookDir: string, epubFiles: seq[string]] =
         elif k == "epub_files_dir":
           epubFilesDir = expandUser(v)
         elif k == "epub_files":
-          result.epubFiles = v.split(",").mapIt(expandUser(it.strip())).filterIt(it.len > 0)
-          if epubFilesDir.len > 0:
-            result.epubFiles = result.epubFiles.mapIt(joinPath(epubFilesDir, it))
+          if v == "*":
+            # Espande come glob tutti i .epub in epub_files_dir
+            # (o in epubs/ accanto all'eseguibile se non specificato).
+            let searchDir = if epubFilesDir.len > 0: epubFilesDir else: (getAppDir() / "epubs")
+            if dirExists(searchDir):
+              for entry in walkDir(searchDir, relative = false):
+                if entry.kind == pcFile and entry.path.toLowerAscii().endsWith(".epub"):
+                  result.epubFiles.add(entry.path)
+              result.epubFiles.sort(proc(a, b: string): int = cmp(a, b))
+          else:
+            result.epubFiles = v.split(",").mapIt(expandUser(it.strip())).filterIt(it.len > 0)
+            if epubFilesDir.len > 0:
+              result.epubFiles = result.epubFiles.mapIt(joinPath(epubFilesDir, it))
   except CatchableError:
     result = (bookDir: FOLDER_BOOK_DIR, epubFiles: @[])
 
