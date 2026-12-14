@@ -4236,8 +4236,45 @@
       document.getElementById("tocToggle").classList.remove("active");
     });
 
+    // Risolve l'href di una voce TOC nel percorso atteso da epub.js.
+    // epub.js conserva l'href del nav cosi' com'e' (relativo alla cartella
+    // del nav, es. "Section0005.xhtml" se il nav sta in Text/), ma cerca i
+    // capitoli con gli href del manifest (es. "Text/Section0005.xhtml"):
+    // senza risoluzione il click fallisce in silenzio. Qui si ricava la
+    // cartella del nav da packaging.navPath/ncxPath, si normalizza il
+    // percorso (./ e ../) e si verifica il match con lo spine; in caso di
+    // mancata corrispondenza si ripiega sul confronto per suffisso.
+    function resolveTocHref(href) {
+      if (!href) return href;
+      var hashIdx = href.indexOf("#");
+      var frag = hashIdx >= 0 ? href.slice(hashIdx) : "";
+      var path = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+      if (!path) return href;
+      var navPath = (book.packaging && (book.packaging.navPath || book.packaging.ncxPath)) || "";
+      var dir = navPath.slice(0, Math.max(0, navPath.lastIndexOf("/")));
+      var joined = dir ? dir + "/" + path : path;
+      var parts = [];
+      joined.split("/").forEach(function (seg) {
+        if (seg === "" || seg === ".") return;
+        if (seg === "..") { parts.pop(); return; }
+        parts.push(seg);
+      });
+      var resolved = parts.join("/");
+      var items = (book.spine && book.spine.spineItems) || [];
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].href === resolved) return items[i].href + frag;
+      }
+      var base = resolved.split("/").pop();
+      for (var j = 0; j < items.length; j++) {
+        var ih = items[j].href || "";
+        if (ih === resolved || ih.slice(-resolved.length) === resolved ||
+            ih.split("/").pop() === base) return ih + frag;
+      }
+      return resolved + frag;
+    }
+
     // Vista indice TOC: usa book.navigation.toc (NCX/nav), gerarchico.
-    // Click su una voce -> rendition.display(href) come la sidebar file.
+    // Click su una voce -> rendition.display(href risolto) come la sidebar file.
     function buildTocList() {
       var list = document.getElementById("tocList");
       list.innerHTML = "";
@@ -4258,7 +4295,12 @@
           row.style.paddingLeft = (8 + depth * 16) + "px";
           row.dataset.tocHref = it.href || "";
           row.addEventListener("click", (function (href) {
-            return function () { if (rendition && href) rendition.display(href); };
+            return function () {
+              if (!rendition || !href) return;
+              rendition.display(resolveTocHref(href)).catch(function (err) {
+                console.warn("TOC: navigazione fallita per", href, err);
+              });
+            };
           })(it.href));
           list.appendChild(row);
           if (it.subitems && it.subitems.length) addItems(it.subitems, depth + 1);
